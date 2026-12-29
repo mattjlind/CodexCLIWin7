@@ -1,14 +1,14 @@
 //! Native Windows MXC helper. Policy conversion is portable; execution requires
 //! a usable process security environment and never enters MXC's ACL fallbacks.
 
-#[cfg(windows)]
+#[cfg(all(windows, not(target_vendor = "win7")))]
 mod availability;
-#[cfg(windows)]
+#[cfg(all(windows, not(target_vendor = "win7")))]
 mod native;
-#[cfg(any(windows, test))]
+#[cfg(all(any(windows, test), not(target_vendor = "win7")))]
 mod policy;
 mod transport;
-#[cfg(windows)]
+#[cfg(all(windows, not(target_vendor = "win7")))]
 mod windows;
 
 use std::collections::HashMap;
@@ -21,7 +21,7 @@ use anyhow::ensure;
 use codex_network_proxy::ManagedNetworkSandboxContext;
 use codex_protocol::models::PermissionProfile;
 use codex_utils_absolute_path::AbsolutePathBuf;
-#[cfg(windows)]
+#[cfg(all(windows, not(target_vendor = "win7")))]
 use codex_utils_absolute_path::AbsolutePathBufGuard;
 use codex_windows_sandbox::environment_transport;
 use serde::Deserialize;
@@ -95,7 +95,7 @@ pub fn create_command_args(args: CreateMxcCommandArgsParams<'_>) -> Result<Vec<S
         env,
     )?;
     // The workload environment can omit or override the host's CODEX_HOME.
-    #[cfg(windows)]
+    #[cfg(all(windows, not(target_vendor = "win7")))]
     let codex_home = match std::env::var("CODEX_HOME").as_deref() {
         Ok(home) if !home.is_empty() => std::fs::canonicalize(home)
             .ok()
@@ -103,7 +103,7 @@ pub fn create_command_args(args: CreateMxcCommandArgsParams<'_>) -> Result<Vec<S
         _ => AbsolutePathBufGuard::home_directory().map(|home| home.join(".codex")),
     }
     .and_then(|home| AbsolutePathBuf::from_absolute_path(home).ok());
-    #[cfg(not(windows))]
+    #[cfg(not(all(windows, not(target_vendor = "win7"))))]
     let codex_home: Option<AbsolutePathBuf> = None;
     Ok(std::iter::once(CODEX_WINDOWS_MXC_ARG1)
         .chain(codex_home.as_deref().and_then(Path::to_str))
@@ -114,11 +114,11 @@ pub fn create_command_args(args: CreateMxcCommandArgsParams<'_>) -> Result<Vec<S
 /// Whether the executor can create a native MXC process security environment.
 /// This deliberately excludes MXC's older AppContainer fallback backends.
 pub fn is_available() -> bool {
-    #[cfg(windows)]
+    #[cfg(all(windows, not(target_vendor = "win7")))]
     {
         availability::is_available()
     }
-    #[cfg(not(windows))]
+    #[cfg(not(all(windows, not(target_vendor = "win7"))))]
     {
         false
     }
@@ -133,36 +133,45 @@ pub fn prepare_file_system_policy(
     policy_cwd: &AbsolutePathBuf,
     command_cwd: &Path,
 ) -> Result<codex_protocol::permissions::FileSystemSandboxPolicy> {
-    use codex_utils_path_uri::PathUri;
-
-    let env_entries = env
-        .iter()
-        .map(|(key, value)| format!("{key}={value}"))
-        .collect::<Vec<_>>();
-    let mut policy = policy::materialize_temporary_paths(policy, &env_entries)?;
-    let denied = codex_windows_sandbox::resolve_windows_deny_read_paths(&policy, policy_cwd)
-        .map_err(anyhow::Error::msg)?;
-    policy = policy.with_expanded_deny_globs(denied);
-    if policy.has_full_disk_write_access() {
-        return Ok(policy);
+    #[cfg(target_vendor = "win7")]
+    {
+        let _ = (policy, env, policy_cwd, command_cwd);
+        anyhow::bail!("MXC sandbox execution is unavailable on Windows 7")
     }
-    let volumes = windows::volume_roots(policy_cwd.as_path(), command_cwd)?;
-    let read_volumes = windows::implicit_read_roots(&volumes, policy_cwd.as_path(), command_cwd)?;
-    let volumes = volumes
-        .into_iter()
-        .map(PathUri::from_host_native_path)
-        .collect::<std::io::Result<Vec<_>>>()?;
-    Ok(policy::materialize_volume_roots(
-        policy,
-        &volumes,
-        &read_volumes,
-    )?)
+    #[cfg(not(target_vendor = "win7"))]
+    {
+        use codex_utils_path_uri::PathUri;
+
+        let env_entries = env
+            .iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect::<Vec<_>>();
+        let mut policy = policy::materialize_temporary_paths(policy, &env_entries)?;
+        let denied = codex_windows_sandbox::resolve_windows_deny_read_paths(&policy, policy_cwd)
+            .map_err(anyhow::Error::msg)?;
+        policy = policy.with_expanded_deny_globs(denied);
+        if policy.has_full_disk_write_access() {
+            return Ok(policy);
+        }
+        let volumes = windows::volume_roots(policy_cwd.as_path(), command_cwd)?;
+        let read_volumes =
+            windows::implicit_read_roots(&volumes, policy_cwd.as_path(), command_cwd)?;
+        let volumes = volumes
+            .into_iter()
+            .map(PathUri::from_host_native_path)
+            .collect::<std::io::Result<Vec<_>>>()?;
+        Ok(policy::materialize_volume_roots(
+            policy,
+            &volumes,
+            &read_volumes,
+        )?)
+    }
 }
 
 // The parent already records the Windows process exit code with the command's
 // workspace. Keep launcher diagnostics outside common command exit codes. A
 // child can return any i32, so these values are diagnostic only (see README).
-#[cfg(any(windows, test))]
+#[cfg(all(any(windows, test), not(target_vendor = "win7")))]
 fn spawn_exit_code(error: &mxc_sdk::v1::Error) -> i32 {
     use mxc_sdk::v1::ErrorCode;
 
@@ -186,7 +195,7 @@ fn spawn_exit_code(error: &mxc_sdk::v1::Error) -> i32 {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(target_vendor = "win7")))]
 fn exit_with_error(code: i32, error: impl std::fmt::Display) -> ! {
     windows::log_launch(format_args!("launch failed: {error:#}"));
     eprintln!("MXC launcher: {error:#}");
@@ -195,7 +204,7 @@ fn exit_with_error(code: i32, error: impl std::fmt::Display) -> ! {
 
 /// Entry point dispatched before ordinary Codex CLI parsing.
 pub fn run_main() -> ! {
-    #[cfg(windows)]
+    #[cfg(all(windows, not(target_vendor = "win7")))]
     {
         let request = windows::prepare()
             .unwrap_or_else(|error| exit_with_error(/*code*/ 1_000_001, error));
@@ -204,13 +213,13 @@ pub fn run_main() -> ! {
             native::launch(request).unwrap_or_else(|error| exit_with_error(/*code*/ 1, error));
         std::process::exit(code);
     }
-    #[cfg(not(windows))]
+    #[cfg(not(all(windows, not(target_vendor = "win7"))))]
     {
         eprintln!("MXC sandbox execution requires Windows");
         std::process::exit(1);
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_vendor = "win7")))]
 #[path = "policy_tests.rs"]
 mod tests;

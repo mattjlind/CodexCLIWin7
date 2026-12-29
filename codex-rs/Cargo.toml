@@ -1,4 +1,5 @@
 [workspace]
+exclude = ["vendor/rusty-v8"]
 members = [
     "aws-auth",
     "analytics",
@@ -710,7 +711,13 @@ opt-level = 0
 crossterm = { git = "https://github.com/openai-oss-forks/crossterm", rev = "dba8a0c326f197ff20ad2653cbecd736eb8374d0" }
 tokio-tungstenite = { git = "https://github.com/openai-oss-forks/tokio-tungstenite", rev = "7a920470d62138955446b64220c7609e46ad770e" }
 tungstenite = { git = "https://github.com/openai-oss-forks/tungstenite-rs", rev = "e19950ef7828cb311e6d51a6bedcebf0192e055c" }
-v8 = { git = "https://github.com/openai-oss-forks/rusty_v8.git", rev = "90a65f887a0c0f048f3784afbcb320b373c8a2e0" }
+v8 = { path = "vendor/rusty-v8" }
+dirs-sys = { path = "vendor/dirs-sys" }
+home = { path = "vendor/home" }
+iana-time-zone = { path = "vendor/iana-time-zone" }
+windows-core = { path = "vendor/windows-core" }
+windows-sys = { path = "vendor/windows-sys" }
+windows = { path = "vendor/windows" }
 
 # Uncomment to debug local changes.
 # rmcp = { path = "../../rust-sdk/crates/rmcp" }

@@ -2,6 +2,7 @@
 //! Full and read-ACL setup remain helper entrypoints; only they may launch a read-ACL child.
 //! Command-line account provisioning cannot enter the service's admitted Core path.
 
+#[cfg(not(target_vendor = "win7"))]
 mod firewall;
 mod service;
 pub use service::provision_sandbox_in_process;
@@ -23,6 +24,8 @@ use crate::ensure_allow_write_aces;
 use crate::extract_setup_failure;
 use crate::hide_newly_created_users;
 use crate::install_wfp_filters;
+#[cfg(target_vendor = "win7")]
+use crate::install_win7_firewall_filters_for_account;
 use crate::local_user_flags;
 use crate::log_note;
 use crate::log_writer;
@@ -839,32 +842,73 @@ fn configure_offline_sandbox_network(
     offline_sid_str: &str,
     log: &mut dyn Write,
 ) -> Result<()> {
-    let firewall_error = |action: &str, err: anyhow::Error| {
-        if extract_setup_failure(&err).is_some() {
-            return err;
-        }
-        anyhow::Error::new(SetupFailure::new(
-            SetupErrorCode::HelperFirewallRuleCreateOrAddFailed,
-            format!("{action} failed: {err}"),
-        ))
-    };
-    let blocked_tcp = (!payload.allow_local_binding)
-        .then(|| firewall::blocked_loopback_tcp_ranges(&payload.proxy_ports));
-    firewall::ensure_offline_proxy_allowlist(offline_sid_str, blocked_tcp.as_deref(), log)
-        .map_err(|err| firewall_error("ensure offline proxy allowlist", err))?;
-    firewall::ensure_offline_network_blocks(offline_sid_str, log)
-        .map_err(|err| firewall_error("ensure offline network blocks", err))?;
-    // Windows can permit AppContainer loopback before it evaluates Defender's block.
-    // Do not publish a marker or re-enable accounts unless the WFP policy committed.
-    install_wfp_filters(
-        &payload.offline_username,
-        blocked_tcp.as_deref(),
-        payload.otel.as_ref(),
-        |message| {
-            let _ = log_line(log, message);
-        },
-    )
-    .map_err(|err| firewall_error("install sandbox WFP filters", err))
+    #[cfg(target_vendor = "win7")]
+    {
+        let _ = offline_sid_str;
+        let installed = install_win7_firewall_filters_for_account(
+            &payload.offline_username,
+            &payload.proxy_ports,
+            payload.allow_local_binding,
+        )
+        .map_err(|err| {
+            anyhow::Error::new(SetupFailure::new(
+                SetupErrorCode::HelperFirewallRuleCreateOrAddFailed,
+                format!("install Windows 7 WFP network policy failed: {err}"),
+            ))
+        })?;
+        log_line(
+            log,
+            &format!(
+                "Windows 7 WFP network policy configured account={} filters={installed} proxy_ports={:?} allow_local_binding={}",
+                payload.offline_username, payload.proxy_ports, payload.allow_local_binding
+            ),
+        )?;
+        // The Win7 policy above already restricts loopback to the allowed proxy
+        // ports. Retain the shared DNS, SMB, and raw-protocol protections too.
+        install_wfp_filters(
+            &payload.offline_username,
+            /*blocked_tcp*/ None,
+            payload.otel.as_ref(),
+            |message| {
+                let _ = log_line(log, message);
+            },
+        )
+        .map_err(|err| {
+            anyhow::Error::new(SetupFailure::new(
+                SetupErrorCode::HelperFirewallRuleCreateOrAddFailed,
+                format!("install sandbox WFP filters failed: {err}"),
+            ))
+        })
+    }
+    #[cfg(not(target_vendor = "win7"))]
+    {
+        let firewall_error = |action: &str, err: anyhow::Error| {
+            if extract_setup_failure(&err).is_some() {
+                return err;
+            }
+            anyhow::Error::new(SetupFailure::new(
+                SetupErrorCode::HelperFirewallRuleCreateOrAddFailed,
+                format!("{action} failed: {err}"),
+            ))
+        };
+        let blocked_tcp = (!payload.allow_local_binding)
+            .then(|| firewall::blocked_loopback_tcp_ranges(&payload.proxy_ports));
+        firewall::ensure_offline_proxy_allowlist(offline_sid_str, blocked_tcp.as_deref(), log)
+            .map_err(|err| firewall_error("ensure offline proxy allowlist", err))?;
+        firewall::ensure_offline_network_blocks(offline_sid_str, log)
+            .map_err(|err| firewall_error("ensure offline network blocks", err))?;
+        // Windows can permit AppContainer loopback before it evaluates Defender's block.
+        // Do not publish a marker or re-enable accounts unless the WFP policy committed.
+        install_wfp_filters(
+            &payload.offline_username,
+            blocked_tcp.as_deref(),
+            payload.otel.as_ref(),
+            |message| {
+                let _ = log_line(log, message);
+            },
+        )
+        .map_err(|err| firewall_error("install sandbox WFP filters", err))
+    }
 }
 
 fn persistent_directory_policy(
